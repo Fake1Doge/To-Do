@@ -31,8 +31,7 @@ jobs:
 
       - name: Install Trunk
         run: |
-          TRUNK_URL=$(curl -sL https://api.github.com/repos/trunk-rs/trunk/releases/latest | grep -oE 'https://[^"]+trunk-x86_64-unknown-linux-gnu\.tar\.gz' | head -n1)
-          curl -sL "$TRUNK_URL" | tar -xz -C /usr/local/bin
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /usr/local/bin
           trunk --version
 
       - name: Build WASM PWA bundle
