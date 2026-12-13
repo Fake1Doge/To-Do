@@ -37,6 +37,21 @@ impl Priority {
             Priority::Low => "priority-low",
         }
     }
+
+    pub fn reminder_days(self) -> i64 {
+        match self {
+            Priority::High => 7,
+            Priority::Medium => 5,
+            Priority::Low => 3,
+        }
+    }
+}
+
+pub fn reminder_lead_days(priority: Option<Priority>) -> i64 {
+    match priority {
+        Some(p) => p.reminder_days(),
+        None => 1,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +314,92 @@ pub fn reorder_active_items(
     any_changed
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReminderEntry {
+    pub item: TodoItem,
+    pub days_left: i64,
+    pub lead_days: i64,
+}
+
+/// Converts a `YYYY-MM-DD` civil date to days since 1970-01-01.
+pub fn parse_ymd_days(ymd: &str) -> Option<i64> {
+    let mut parts = ymd.trim().split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+pub fn days_until_due(due_ymd: &str, today_ymd: &str) -> Option<i64> {
+    Some(parse_ymd_days(due_ymd)? - parse_ymd_days(today_ymd)?)
+}
+
+pub fn format_reminder_timing(days_left: i64) -> String {
+    if days_left < 0 {
+        let overdue = -days_left;
+        if overdue == 1 {
+            "Overdue by 1 day".to_string()
+        } else {
+            format!("Overdue by {overdue} days")
+        }
+    } else if days_left == 0 {
+        "Due today".to_string()
+    } else if days_left == 1 {
+        "Due tomorrow".to_string()
+    } else {
+        format!("Due in {days_left} days")
+    }
+}
+
+/// Returns active tasks currently within their priority-based reminder window:
+/// High = 7d, Medium = 5d, Low = 3d, None = 1d.
+pub fn due_reminders(items: &[TodoItem], today_ymd: &str) -> Vec<ReminderEntry> {
+    let mut reminders: Vec<ReminderEntry> = items
+        .iter()
+        .filter(|item| !item.deleted && !item.completed)
+        .filter_map(|item| {
+            let due = item.due_date.as_deref()?;
+            let days_left = days_until_due(due, today_ymd)?;
+            let lead_days = reminder_lead_days(item.priority);
+            if days_left <= lead_days {
+                Some(ReminderEntry {
+                    item: item.clone(),
+                    days_left,
+                    lead_days,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    reminders.sort_by(|a, b| {
+        a.days_left
+            .cmp(&b.days_left)
+            .then_with(|| {
+                let ra = a.item.priority.map(|p| p.rank()).unwrap_or(0);
+                let rb = b.item.priority.map(|p| p.rank()).unwrap_or(0);
+                rb.cmp(&ra)
+            })
+            .then_with(|| {
+                a.item
+                    .order
+                    .partial_cmp(&b.item.order)
+                    .unwrap_or(Ordering::Equal)
+            })
+    });
+
+    reminders
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +580,71 @@ mod tests {
             .map(|i| i.id)
             .collect();
         assert_eq!(active2, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn parse_ymd_days_handles_leap_years_and_year_rollover() {
+        let feb29 = parse_ymd_days("2024-02-29").unwrap();
+        let mar01 = parse_ymd_days("2024-03-01").unwrap();
+        assert_eq!(mar01 - feb29, 1);
+
+        let dec31 = parse_ymd_days("2026-12-31").unwrap();
+        let jan01 = parse_ymd_days("2027-01-01").unwrap();
+        assert_eq!(jan01 - dec31, 1);
+
+        assert_eq!(parse_ymd_days("bad-date"), None);
+    }
+
+    #[test]
+    fn due_reminders_respects_priority_lead_windows() {
+        let today = "2026-12-13";
+
+        let mut none_1d = make_item("n1", "None 1d", 1000.0, 1, 1);
+        none_1d.due_date = Some("2026-12-14".to_string());
+
+        let mut none_2d = make_item("n2", "None 2d", 2000.0, 2, 2);
+        none_2d.due_date = Some("2026-12-15".to_string());
+
+        let mut low_3d = make_item("l3", "Low 3d", 3000.0, 3, 3);
+        low_3d.priority = Some(Priority::Low);
+        low_3d.due_date = Some("2026-12-16".to_string());
+
+        let mut low_4d = make_item("l4", "Low 4d", 4000.0, 4, 4);
+        low_4d.priority = Some(Priority::Low);
+        low_4d.due_date = Some("2026-12-17".to_string());
+
+        let mut med_5d = make_item("m5", "Med 5d", 5000.0, 5, 5);
+        med_5d.priority = Some(Priority::Medium);
+        med_5d.due_date = Some("2026-12-18".to_string());
+
+        let mut med_6d = make_item("m6", "Med 6d", 6000.0, 6, 6);
+        med_6d.priority = Some(Priority::Medium);
+        med_6d.due_date = Some("2026-12-19".to_string());
+
+        let mut high_7d = make_item("h7", "High 7d", 7000.0, 7, 7);
+        high_7d.priority = Some(Priority::High);
+        high_7d.due_date = Some("2026-12-20".to_string());
+
+        let mut high_8d = make_item("h8", "High 8d", 8000.0, 8, 8);
+        high_8d.priority = Some(Priority::High);
+        high_8d.due_date = Some("2026-12-21".to_string());
+
+        let mut done = make_item("done", "Done soon", 9000.0, 9, 9);
+        done.priority = Some(Priority::High);
+        done.due_date = Some("2026-12-13".to_string());
+        done.completed = true;
+
+        let reminders = due_reminders(
+            &[
+                none_1d, none_2d, low_3d, low_4d, med_5d, med_6d, high_7d, high_8d, done,
+            ],
+            today,
+        );
+        let ids: Vec<_> = reminders.iter().map(|r| r.item.id.as_str()).collect();
+        assert_eq!(ids, vec!["n1", "l3", "m5", "h7"]);
+        assert_eq!(reminders[0].days_left, 1);
+        assert_eq!(reminders[0].lead_days, 1);
+        assert_eq!(reminders[3].days_left, 7);
+        assert_eq!(reminders[3].lead_days, 7);
     }
 }

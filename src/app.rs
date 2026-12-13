@@ -1,8 +1,10 @@
 use crate::github::{self, SyncError};
 use crate::models::{
-    completed_items, merge_stores, next_order_for_new_item, reorder_active_items,
-    sort_active_items, GitHubConfig, Priority, SortMode, SyncStatus, TodoItem, TodoStore,
+    completed_items, due_reminders, format_reminder_timing, merge_stores,
+    next_order_for_new_item, reorder_active_items, sort_active_items, GitHubConfig, Priority,
+    SortMode, SyncStatus, TodoItem, TodoStore,
 };
+use crate::notify::{self, PermState};
 use crate::storage;
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -80,6 +82,9 @@ pub fn App() -> impl IntoView {
     let toast = RwSignal::new(Option::<ToastState>::None);
     let toast_seq = RwSignal::new(0_u64);
     let theme = RwSignal::new(initial_theme);
+    let notifications_enabled = RwSignal::new(storage::load_notifications_enabled());
+    let notif_perm = RwSignal::new(notify::permission_state());
+    let reminders_open = RwSignal::new(true);
 
     // Drag-and-drop state (active when SortMode::Manual)
     let dragging_id = RwSignal::new(Option::<String>::None);
@@ -118,6 +123,61 @@ pub fn App() -> impl IntoView {
         });
     };
 
+    let check_reminders_now = move || {
+        notif_perm.set(notify::permission_state());
+        let items = store.with_untracked(|s| s.items.clone());
+        spawn_local(async move {
+            let _ = notify::notify_due_reminders(&items).await;
+        });
+    };
+
+    let toggle_notifications = move || {
+        let perm = notify::permission_state();
+        notif_perm.set(perm);
+        if perm == PermState::Unsupported {
+            show_toast(
+                "Browser notifications are not supported here".to_string(),
+                None,
+            );
+            return;
+        }
+        if perm == PermState::Denied {
+            show_toast(
+                "Notifications are blocked in browser settings".to_string(),
+                None,
+            );
+            return;
+        }
+        if notifications_enabled.get_untracked() && perm == PermState::Granted {
+            storage::save_notifications_enabled(false);
+            notifications_enabled.set(false);
+            show_toast("Browser alerts paused on this device".to_string(), None);
+        } else if perm == PermState::Granted {
+            storage::save_notifications_enabled(true);
+            notifications_enabled.set(true);
+            check_reminders_now();
+            show_toast("Browser alerts enabled on this device".to_string(), None);
+        } else {
+            spawn_local(async move {
+                let new_perm = notify::request_permission().await;
+                notif_perm.set(new_perm);
+                if new_perm == PermState::Granted {
+                    storage::save_notifications_enabled(true);
+                    notifications_enabled.set(true);
+                    check_reminders_now();
+                    show_toast("Browser alerts enabled on this device".to_string(), None);
+                } else if new_perm == PermState::Denied {
+                    storage::save_notifications_enabled(false);
+                    notifications_enabled.set(false);
+                    show_toast(
+                        "Permission denied — enable in browser settings".to_string(),
+                        None,
+                    );
+                }
+            });
+        }
+    };
+
     let run_pull_sync = move || {
         let cfg = config.get_untracked();
         if !cfg.is_configured() {
@@ -145,6 +205,7 @@ pub fn App() -> impl IntoView {
                         storage::save_pending_sync(false);
                     }
                     sync_status.set(SyncStatus::Synced(storage::now_ms()));
+                    check_reminders_now();
                 }
                 Err(SyncError::Offline) => {
                     sync_status.set(SyncStatus::Offline);
@@ -226,6 +287,7 @@ pub fn App() -> impl IntoView {
                 mutator(s);
                 storage::save_store(s);
             });
+            check_reminders_now();
             schedule_push_sync();
         });
     };
@@ -300,9 +362,16 @@ pub fn App() -> impl IntoView {
         }
     };
 
-    // Initial pull-first sync on mount + global listeners (visibilitychange, focus, online, keydown)
+    // Initial pull-first sync + reminder check on mount, plus 30m periodic check while open
     Effect::new(move |_| {
         run_pull_sync();
+        check_reminders_now();
+        spawn_local(async move {
+            loop {
+                TimeoutFuture::new(30 * 60 * 1000).await;
+                check_reminders_now();
+            }
+        });
     });
 
     if let Some(window) = web_sys::window() {
@@ -578,6 +647,11 @@ pub fn App() -> impl IntoView {
 
     let done_tasks = Memo::new(move |_| store.with(|s| completed_items(&s.items)));
 
+    let upcoming_reminders = Memo::new(move |_| {
+        let today = storage::today_ymd();
+        store.with(|s| due_reminders(&s.items, &today))
+    });
+
     let viewed_task = Memo::new(move |_| match modal_state.get() {
         ModalState::View(id) => store.with(|s| {
             s.items
@@ -663,6 +737,36 @@ pub fn App() -> impl IntoView {
 
                     <button
                         type="button"
+                        class=move || {
+                            if notifications_enabled.get() && notif_perm.get() == PermState::Granted {
+                                "icon-btn is-notif-on"
+                            } else {
+                                "icon-btn"
+                            }
+                        }
+                        aria-label="Toggle reminder notifications"
+                        title=move || {
+                            if notifications_enabled.get() && notif_perm.get() == PermState::Granted {
+                                "Reminders: On (High 7d · Med 5d · Low 3d · None 1d)"
+                            } else if notif_perm.get() == PermState::Denied {
+                                "Notifications blocked in browser settings"
+                            } else {
+                                "Enable reminder notifications"
+                            }
+                        }
+                        on:click=move |_| toggle_notifications()
+                    >
+                        {move || {
+                            if notifications_enabled.get() && notif_perm.get() == PermState::Granted {
+                                "🔔"
+                            } else {
+                                "🔕"
+                            }
+                        }}
+                    </button>
+
+                    <button
+                        type="button"
                         class="icon-btn"
                         aria-label="Toggle color theme"
                         title=move || match theme.get().as_str() {
@@ -721,6 +825,66 @@ pub fn App() -> impl IntoView {
                         None
                     }
                 }}
+
+                <Show when=move || !upcoming_reminders.get().is_empty()>
+                    <section class="reminders-card" aria-label="Upcoming reminders">
+                        <div class="reminders-header">
+                            <button
+                                type="button"
+                                class="reminders-toggle"
+                                on:click=move |_| reminders_open.update(|v| *v = !*v)
+                            >
+                                <span class="chevron">{move || if reminders_open.get() { "▾" } else { "▸" }}</span>
+                                <span>{move || format!("Reminders ({})", upcoming_reminders.get().len())}</span>
+                            </button>
+                            <Show when=move || !(notifications_enabled.get() && notif_perm.get() == PermState::Granted)>
+                                <button
+                                    type="button"
+                                    class="reminders-enable-btn"
+                                    on:click=move |_| toggle_notifications()
+                                >
+                                    "Enable alerts"
+                                </button>
+                            </Show>
+                        </div>
+
+                        <Show when=move || reminders_open.get()>
+                            <ul class="reminders-list">
+                                <For
+                                    each=move || upcoming_reminders.get()
+                                    key=|entry| (entry.item.id.clone(), entry.item.updated_at, entry.days_left)
+                                    children=move |entry| {
+                                        let id_open = entry.item.id.clone();
+                                        let timing_label = format_reminder_timing(entry.days_left);
+                                        let timing_cls = if entry.days_left <= 0 {
+                                            "badge due-overdue"
+                                        } else {
+                                            "badge due-today"
+                                        };
+                                        let prio = entry.item.priority;
+                                        view! {
+                                            <li class="reminder-row">
+                                                <button
+                                                    type="button"
+                                                    class="reminder-row-btn"
+                                                    on:click=move |_| set_modal(ModalState::View(id_open.clone()))
+                                                >
+                                                    <span class="reminder-title">{entry.item.title.clone()}</span>
+                                                    <span class="reminder-badges">
+                                                        {prio.map(|p| view! {
+                                                            <span class=format!("badge {}", p.css_class())>{p.label()}</span>
+                                                        })}
+                                                        <span class=timing_cls>{timing_label}</span>
+                                                    </span>
+                                                </button>
+                                            </li>
+                                        }
+                                    }
+                                />
+                            </ul>
+                        </Show>
+                    </section>
+                </Show>
 
                 <section class="task-card" aria-label="Active tasks">
                     <Show
@@ -1224,6 +1388,78 @@ pub fn App() -> impl IntoView {
                                                 </button>
                                             </div>
                                         </label>
+
+                                        <div class="settings-divider"></div>
+
+                                        <div class="settings-notif-box">
+                                            <div class="settings-notif-head">
+                                                <span class="field-label">"Reminders & Alerts"</span>
+                                                <span class="notif-status-pill">
+                                                    {move || {
+                                                        match notif_perm.get() {
+                                                            PermState::Unsupported => "Not supported".to_string(),
+                                                            PermState::Denied => "Blocked in browser".to_string(),
+                                                            PermState::Granted if notifications_enabled.get() => "Active".to_string(),
+                                                            _ => "Off".to_string(),
+                                                        }
+                                                    }}
+                                                </span>
+                                            </div>
+                                            <p class="settings-hint">
+                                                "Priority lead times: "
+                                                <strong>"High 7d"</strong>
+                                                ", "
+                                                <strong>"Medium 5d"</strong>
+                                                ", "
+                                                <strong>"Low 3d"</strong>
+                                                ", "
+                                                <strong>"None 1d"</strong>
+                                                ". Background push when closed runs daily via "
+                                                <code>"To-Do-Data"</code>
+                                                " + ntfy."
+                                            </p>
+                                            <div class="notif-btn-row">
+                                                <button
+                                                    type="button"
+                                                    class="secondary-btn"
+                                                    on:click=move |_| toggle_notifications()
+                                                >
+                                                    {move || {
+                                                        if notifications_enabled.get() && notif_perm.get() == PermState::Granted {
+                                                            "Pause Browser Alerts"
+                                                        } else {
+                                                            "Enable Browser Alerts"
+                                                        }
+                                                    }}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="secondary-btn"
+                                                    on:click=move |_| {
+                                                        spawn_local(async move {
+                                                            if notify::permission_state() != PermState::Granted {
+                                                                let p = notify::request_permission().await;
+                                                                notif_perm.set(p);
+                                                                if p != PermState::Granted {
+                                                                    show_toast("Enable notification permission first".to_string(), None);
+                                                                    return;
+                                                                }
+                                                            }
+                                                            match notify::send_os_notification(
+                                                                "To-Do Reminder Test",
+                                                                "Alerts are working on this device (High 7d · Med 5d · Low 3d · None 1d).",
+                                                                "todo-test",
+                                                            ).await {
+                                                                Ok(()) => show_toast("Test notification sent".to_string(), None),
+                                                                Err(e) => show_toast(format!("Notification failed: {e}"), None),
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    "Send Test"
+                                                </button>
+                                            </div>
+                                        </div>
 
                                         <div class="modal-footer modal-footer-split">
                                             <button

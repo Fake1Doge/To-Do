@@ -1,0 +1,122 @@
+use crate::models::{due_reminders, format_reminder_timing, TodoItem};
+use crate::storage;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{Notification, NotificationOptions, NotificationPermission, ServiceWorkerRegistration};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermState {
+    Unsupported,
+    Default,
+    Granted,
+    Denied,
+}
+
+fn notification_supported() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    js_sys::Reflect::has(&window, &wasm_bindgen::JsValue::from_str("Notification")).unwrap_or(false)
+}
+
+pub fn permission_state() -> PermState {
+    if !notification_supported() {
+        return PermState::Unsupported;
+    }
+    match Notification::permission() {
+        NotificationPermission::Granted => PermState::Granted,
+        NotificationPermission::Denied => PermState::Denied,
+        _ => PermState::Default,
+    }
+}
+
+pub async fn request_permission() -> PermState {
+    if !notification_supported() {
+        return PermState::Unsupported;
+    }
+    let Ok(promise) = Notification::request_permission() else {
+        return permission_state();
+    };
+    let _ = JsFuture::from(promise).await;
+    permission_state()
+}
+
+pub async fn send_os_notification(title: &str, body: &str, tag: &str) -> Result<(), String> {
+    if permission_state() != PermState::Granted {
+        return Err("Notification permission not granted".into());
+    }
+
+    let opts = NotificationOptions::new();
+    opts.set_body(body);
+    opts.set_tag(tag);
+    opts.set_icon("./icon-192.png");
+
+    // Prefer ServiceWorkerRegistration.showNotification (works on Android, iOS PWA, and desktop).
+    if let Some(window) = web_sys::window() {
+        let sw = window.navigator().service_worker();
+        let reg_promise = sw.get_registration();
+        if let Ok(reg_val) = JsFuture::from(reg_promise).await {
+            if let Ok(reg) = reg_val.dyn_into::<ServiceWorkerRegistration>() {
+                if let Ok(show_promise) = reg.show_notification_with_options(title, &opts) {
+                    if JsFuture::from(show_promise).await.is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    Notification::new_with_options(title, &opts)
+        .map(|_| ())
+        .map_err(|e| format!("{e:?}"))
+}
+
+pub async fn notify_due_reminders(items: &[TodoItem]) -> usize {
+    if !storage::load_notifications_enabled() || permission_state() != PermState::Granted {
+        return 0;
+    }
+
+    let today = storage::today_ymd();
+    let reminders = due_reminders(items, &today);
+    if reminders.is_empty() {
+        return 0;
+    }
+
+    let mut notified = storage::load_notified_keys(&today);
+    let mut sent = 0usize;
+
+    for entry in reminders {
+        let due_str = entry.item.due_date.as_deref().unwrap_or("");
+        let dedup_key = format!("{}:{}:{:?}", entry.item.id, due_str, entry.item.priority);
+        if notified.contains(&dedup_key) {
+            continue;
+        }
+
+        let timing = format_reminder_timing(entry.days_left);
+        let title = format!("{timing}: {}", entry.item.title);
+        let prio_label = entry
+            .item
+            .priority
+            .map(|p| format!("{} priority", p.label()))
+            .unwrap_or_else(|| "No priority".to_string());
+        let details = entry.item.details.trim();
+        let body = if details.is_empty() {
+            format!("{prio_label} · Due {due_str}")
+        } else {
+            let preview: String = details.chars().take(90).collect();
+            format!("{prio_label} · Due {due_str}\n{preview}")
+        };
+        let tag = format!("todo-{}", entry.item.id);
+
+        if send_os_notification(&title, &body, &tag).await.is_ok() {
+            notified.insert(dedup_key);
+            sent += 1;
+        }
+    }
+
+    if sent > 0 {
+        storage::save_notified_keys(&today, &notified);
+    }
+
+    sent
+}

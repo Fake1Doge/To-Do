@@ -1,6 +1,7 @@
 mod app;
 mod github;
 mod models;
+mod notify;
 mod storage;
 
 fn main() {

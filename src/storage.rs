@@ -1,9 +1,19 @@
 use crate::models::{GitHubConfig, TodoStore};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 const STORE_KEY: &str = "todo_store_v1";
 const CONFIG_KEY: &str = "todo_github_config_v1";
 const PENDING_KEY: &str = "todo_pending_sync_v1";
 const THEME_KEY: &str = "todo_theme";
+const NOTIFY_ENABLED_KEY: &str = "todo_notifications_enabled_v1";
+const NOTIFIED_DAY_KEY: &str = "todo_notified_day_v1";
+
+#[derive(Serialize, Deserialize, Default)]
+struct NotifiedDayCache {
+    day: String,
+    keys: Vec<String>,
+}
 
 fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
@@ -68,6 +78,46 @@ pub fn load_theme() -> String {
 pub fn save_theme(theme: &str) {
     if let Some(storage) = local_storage() {
         let _ = storage.set_item(THEME_KEY, theme);
+    }
+}
+
+pub fn load_notifications_enabled() -> bool {
+    local_storage()
+        .and_then(|s| s.get_item(NOTIFY_ENABLED_KEY).ok().flatten())
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+pub fn save_notifications_enabled(enabled: bool) {
+    if let Some(storage) = local_storage() {
+        let _ = storage.set_item(NOTIFY_ENABLED_KEY, if enabled { "1" } else { "0" });
+    }
+}
+
+pub fn load_notified_keys(today_ymd: &str) -> HashSet<String> {
+    let Some(raw) = local_storage().and_then(|s| s.get_item(NOTIFIED_DAY_KEY).ok().flatten())
+    else {
+        return HashSet::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<NotifiedDayCache>(&raw) else {
+        return HashSet::new();
+    };
+    if parsed.day == today_ymd {
+        parsed.keys.into_iter().collect()
+    } else {
+        HashSet::new()
+    }
+}
+
+pub fn save_notified_keys(today_ymd: &str, keys: &HashSet<String>) {
+    if let Some(storage) = local_storage() {
+        let payload = NotifiedDayCache {
+            day: today_ymd.to_string(),
+            keys: keys.iter().cloned().collect(),
+        };
+        if let Ok(raw) = serde_json::to_string(&payload) {
+            let _ = storage.set_item(NOTIFIED_DAY_KEY, &raw);
+        }
     }
 }
 
