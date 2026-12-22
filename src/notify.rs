@@ -1,4 +1,4 @@
-use crate::models::{due_reminders, format_notification_text, TodoItem};
+use crate::models::{due_reminders, format_notification_text, Priority, TodoItem};
 use crate::storage;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -41,7 +41,24 @@ pub async fn request_permission() -> PermState {
     permission_state()
 }
 
-pub async fn send_os_notification(title: &str, body: &str, tag: &str) -> Result<(), String> {
+pub fn notification_icon_for(priority: Option<Priority>, days_left: i64) -> &'static str {
+    if days_left < 0 || priority == Some(Priority::High) {
+        "./icon-high.png"
+    } else if priority == Some(Priority::Medium) {
+        "./icon-med.png"
+    } else if priority == Some(Priority::Low) {
+        "./icon-low.png"
+    } else {
+        "./icon-info.png"
+    }
+}
+
+pub async fn send_os_notification(
+    title: &str,
+    body: &str,
+    tag: &str,
+    icon: &str,
+) -> Result<(), String> {
     if permission_state() != PermState::Granted {
         return Err("Notification permission not granted".into());
     }
@@ -49,6 +66,7 @@ pub async fn send_os_notification(title: &str, body: &str, tag: &str) -> Result<
     let opts = NotificationOptions::new();
     opts.set_body(body);
     opts.set_tag(tag);
+    opts.set_icon(icon);
 
     // Prefer ServiceWorkerRegistration.showNotification (works on Android, iOS PWA, and desktop).
     if let Some(window) = web_sys::window() {
@@ -99,8 +117,9 @@ pub async fn notify_due_reminders(items: &[TodoItem]) -> usize {
             &entry.item.details,
         );
         let tag = format!("todo-{}", entry.item.id);
+        let icon = notification_icon_for(entry.item.priority, entry.days_left);
 
-        if send_os_notification(&title, &body, &tag).await.is_ok() {
+        if send_os_notification(&title, &body, &tag, icon).await.is_ok() {
             notified.insert(dedup_key);
             sent += 1;
         }

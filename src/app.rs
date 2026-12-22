@@ -1446,9 +1446,10 @@ pub fn App() -> impl IntoView {
                                                                 }
                                                             }
                                                             match notify::send_os_notification(
-                                                                "To-Do Reminder Test",
-                                                                "Alerts are working on this device (High 7d · Med 5d · Low 3d · None 1d).",
+                                                                "Test Alert",
+                                                                "Reminders ready · 7d/5d/3d/1d",
                                                                 "todo-test",
+                                                                "./icon-info.png",
                                                             ).await {
                                                                 Ok(()) => show_toast("Test notification sent".to_string(), None),
                                                                 Err(e) => show_toast(format!("Notification failed: {e}"), None),
