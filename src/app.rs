@@ -201,6 +201,7 @@ pub fn App() -> impl IntoView {
                     let final_store = merge_stores(&current_local, &merged);
                     store.set(final_store.clone());
                     storage::save_store(&final_store);
+                    notify::sync_native_tasks(&final_store);
                     if pushed || !storage::load_pending_sync() {
                         storage::save_pending_sync(false);
                     }
@@ -286,6 +287,7 @@ pub fn App() -> impl IntoView {
             store.update(|s| {
                 mutator(s);
                 storage::save_store(s);
+                notify::sync_native_tasks(s);
             });
             check_reminders_now();
             schedule_push_sync();
@@ -364,6 +366,7 @@ pub fn App() -> impl IntoView {
 
     // Initial pull-first sync + reminder check on mount, plus 30m periodic check while open
     Effect::new(move |_| {
+        store.with_untracked(|s| notify::sync_native_tasks(s));
         run_pull_sync();
         check_reminders_now();
         spawn_local(async move {
@@ -406,6 +409,22 @@ pub fn App() -> impl IntoView {
         let _ =
             window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
         on_online.forget();
+
+        let on_android_perm = Closure::wrap(Box::new(move |_ev: web_sys::Event| {
+            let p = notify::permission_state();
+            notif_perm.set(p);
+            if p == PermState::Granted {
+                storage::save_notifications_enabled(true);
+                notifications_enabled.set(true);
+                check_reminders_now();
+                show_toast("Native Android alerts enabled".to_string(), None);
+            }
+        }) as Box<dyn FnMut(_)>);
+        let _ = window.add_event_listener_with_callback(
+            "android-notif-perm-changed",
+            on_android_perm.as_ref().unchecked_ref(),
+        );
+        on_android_perm.forget();
 
         let on_keydown = Closure::wrap(Box::new(move |ev: web_sys::KeyboardEvent| {
             let key = ev.key();

@@ -1,6 +1,6 @@
-use crate::models::{due_reminders, format_notification_text, Priority, TodoItem};
+use crate::models::{due_reminders, format_notification_text, Priority, TodoItem, TodoStore};
 use crate::storage;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Notification, NotificationOptions, NotificationPermission, ServiceWorkerRegistration};
 
@@ -12,14 +12,62 @@ pub enum PermState {
     Denied,
 }
 
+fn android_bridge() -> Option<JsValue> {
+    let window = web_sys::window()?;
+    let val = js_sys::Reflect::get(&window, &JsValue::from_str("AndroidNotify")).ok()?;
+    if val.is_undefined() || val.is_null() {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+pub fn is_native_android() -> bool {
+    android_bridge().is_some()
+}
+
+fn call_bridge(method: &str, args: &[JsValue]) -> Option<JsValue> {
+    let bridge = android_bridge()?;
+    let func_val = js_sys::Reflect::get(&bridge, &JsValue::from_str(method)).ok()?;
+    let func: js_sys::Function = func_val.dyn_into().ok()?;
+    let arr = js_sys::Array::new();
+    for arg in args {
+        arr.push(arg);
+    }
+    func.apply(&bridge, &arr).ok()
+}
+
+pub fn sync_native_tasks(store: &TodoStore) {
+    if !is_native_android() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(store) {
+        let _ = call_bridge("syncTasks", &[JsValue::from_str(&json)]);
+    }
+}
+
 fn notification_supported() -> bool {
+    if is_native_android() {
+        return true;
+    }
     let Some(window) = web_sys::window() else {
         return false;
     };
-    js_sys::Reflect::has(&window, &wasm_bindgen::JsValue::from_str("Notification")).unwrap_or(false)
+    js_sys::Reflect::has(&window, &JsValue::from_str("Notification")).unwrap_or(false)
 }
 
 pub fn permission_state() -> PermState {
+    if is_native_android() {
+        let granted = call_bridge("hasPermission", &[])
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        return if granted {
+            PermState::Granted
+        } else {
+            PermState::Default
+        };
+    }
+
     if !notification_supported() {
         return PermState::Unsupported;
     }
@@ -31,6 +79,11 @@ pub fn permission_state() -> PermState {
 }
 
 pub async fn request_permission() -> PermState {
+    if is_native_android() {
+        let _ = call_bridge("requestPermission", &[]);
+        return permission_state();
+    }
+
     if !notification_supported() {
         return PermState::Unsupported;
     }
@@ -59,6 +112,27 @@ pub async fn send_os_notification(
     tag: &str,
     icon: &str,
 ) -> Result<(), String> {
+    if is_native_android() {
+        if permission_state() != PermState::Granted {
+            return Err("Notification permission not granted".into());
+        }
+        let sent = call_bridge(
+            "sendNotification",
+            &[
+                JsValue::from_str(tag),
+                JsValue::from_str(title),
+                JsValue::from_str(body),
+            ],
+        )
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+        return if sent {
+            Ok(())
+        } else {
+            Err("Android notification failed".into())
+        };
+    }
+
     if permission_state() != PermState::Granted {
         return Err("Notification permission not granted".into());
     }

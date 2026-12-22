@@ -30,7 +30,7 @@
             document.documentElement.removeAttribute("data-theme");
           }
         } catch (e) {}
-        if ("serviceWorker" in navigator) {
+        if ("serviceWorker" in navigator && !window.AndroidNotify) {
           window.addEventListener("load", function () {
             navigator.serviceWorker.register("./sw.js").catch(function () {});
           });
