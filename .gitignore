@@ -4,9 +4,13 @@
 .DS_Store
 Thumbs.db
 *.apk
+*.exe
+/desktop/target
+/desktop/www
 /android/.gradle
 /android/build
 /android/app/build
 /android/local.properties
 /android/app/src/main/assets/www
+
 

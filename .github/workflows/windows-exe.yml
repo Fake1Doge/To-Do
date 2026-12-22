@@ -1,0 +1,67 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        shell: pwsh
+        run: |
+          $zip = "$env:TEMP\trunk.zip"
+          Invoke-WebRequest -Uri "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
+          trunk --version
+
+      - name: Build WASM web bundle for Windows
+        shell: pwsh
+        run: |
+          trunk build --release --public-url ./
+          New-Item -ItemType Directory -Force -Path "desktop\www" | Out-Null
+          Copy-Item -Path "dist\*" -Destination "desktop\www" -Recurse -Force
+
+      - name: Build native Windows executable
+        working-directory: desktop
+        run: cargo build --release
+
+      - name: Prepare To-Do.exe
+        shell: pwsh
+        run: Copy-Item "desktop\target\release\todo-desktop.exe" "To-Do.exe" -Force
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: To-Do-Windows-EXE
+          path: To-Do.exe
+
+      - name: Publish To-Do.exe to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest-windows 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload latest-windows To-Do.exe --clobber
+          } else {
+            gh release create latest-windows To-Do.exe `
+              --title "To-Do Windows App (Latest)" `
+              --notes "Portable native Windows To-Do.exe (WebView2 + WinRT Toast notifications) synced with Android via To-Do-Data."
+          }

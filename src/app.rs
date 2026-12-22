@@ -829,7 +829,7 @@ pub fn App() -> impl IntoView {
                             <div class="setup-banner">
                                 <div class="setup-banner-text">
                                     <strong>"Sync not linked yet"</strong>
-                                    <span>"Add your GitHub token in Settings to sync across phone, iPad, and PC."</span>
+                                    <span>"Add your GitHub token in Settings to sync across your Android and Windows apps."</span>
                                 </div>
                                 <button
                                     type="button"
@@ -1433,9 +1433,9 @@ pub fn App() -> impl IntoView {
                                                 <strong>"Low 3d"</strong>
                                                 ", "
                                                 <strong>"None 1d"</strong>
-                                                ". Background push when closed runs daily via "
+                                                ". Syncs across your Android and Windows apps via "
                                                 <code>"To-Do-Data"</code>
-                                                " + ntfy."
+                                                "."
                                             </p>
                                             <div class="notif-btn-row">
                                                 <button
@@ -1445,9 +1445,9 @@ pub fn App() -> impl IntoView {
                                                 >
                                                     {move || {
                                                         if notifications_enabled.get() && notif_perm.get() == PermState::Granted {
-                                                            "Pause Browser Alerts"
+                                                            "Pause Notifications"
                                                         } else {
-                                                            "Enable Browser Alerts"
+                                                            "Enable Notifications"
                                                         }
                                                     }}
                                                 </button>
@@ -1468,7 +1468,6 @@ pub fn App() -> impl IntoView {
                                                                 "Test Alert",
                                                                 "Reminders ready · 7d/5d/3d/1d",
                                                                 "todo-test",
-                                                                "./icon-info.png",
                                                             ).await {
                                                                 Ok(()) => show_toast("Test notification sent".to_string(), None),
                                                                 Err(e) => show_toast(format!("Notification failed: {e}"), None),
