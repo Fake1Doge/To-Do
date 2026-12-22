@@ -359,6 +359,72 @@ pub fn format_reminder_timing(days_left: i64) -> String {
     }
 }
 
+pub fn format_short_ymd(ymd: &str) -> String {
+    let mut parts = ymd.trim().split('-');
+    let (Some(_y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return ymd.to_string();
+    };
+    let month = match m {
+        "01" => "Jan",
+        "02" => "Feb",
+        "03" => "Mar",
+        "04" => "Apr",
+        "05" => "May",
+        "06" => "Jun",
+        "07" => "Jul",
+        "08" => "Aug",
+        "09" => "Sep",
+        "10" => "Oct",
+        "11" => "Nov",
+        "12" => "Dec",
+        _ => return ymd.to_string(),
+    };
+    let day_num = d.parse::<u32>().map(|n| n.to_string()).unwrap_or_else(|_| d.to_string());
+    format!("{month} {day_num}")
+}
+
+/// Formats a compact, front-loaded notification `(title, body)` so the task name
+/// and timing/priority fit cleanly even in collapsed Android/HyperOS notifications.
+pub fn format_notification_text(
+    title: &str,
+    days_left: i64,
+    due_ymd: &str,
+    priority: Option<Priority>,
+    details: &str,
+) -> (String, String) {
+    let when = if days_left < 0 {
+        format!("Overdue {}d", -days_left)
+    } else if days_left == 0 {
+        "Due today".to_string()
+    } else if days_left == 1 {
+        "Tomorrow".to_string()
+    } else {
+        format!("In {days_left}d")
+    };
+
+    let short_date = format_short_ymd(due_ymd);
+    let prio_short = priority.map(|p| match p {
+        Priority::High => "High",
+        Priority::Medium => "Med",
+        Priority::Low => "Low",
+    });
+
+    let summary = match prio_short {
+        Some(p) => format!("{when} · {short_date} · {p}"),
+        None => format!("{when} · {short_date}"),
+    };
+
+    let trimmed_details = details.trim();
+    let body = if trimmed_details.is_empty() {
+        summary
+    } else {
+        let preview: String = trimmed_details.chars().take(100).collect();
+        format!("{summary}\n{preview}")
+    };
+
+    (title.to_string(), body)
+}
+
 /// Returns active tasks currently within their priority-based reminder window:
 /// High = 7d, Medium = 5d, Low = 3d, None = 1d.
 pub fn due_reminders(items: &[TodoItem], today_ymd: &str) -> Vec<ReminderEntry> {
@@ -646,5 +712,28 @@ mod tests {
         assert_eq!(reminders[0].lead_days, 1);
         assert_eq!(reminders[3].days_left, 7);
         assert_eq!(reminders[3].lead_days, 7);
+    }
+
+    #[test]
+    fn format_notification_text_is_concise_and_front_loaded() {
+        let (title, body) = format_notification_text(
+            "CCA201 Asgmt",
+            1,
+            "2026-12-23",
+            Some(Priority::Medium),
+            "Submit PDF before midnight",
+        );
+        assert_eq!(title, "CCA201 Asgmt");
+        assert_eq!(body, "Tomorrow · Dec 23 · Med\nSubmit PDF before midnight");
+
+        let (title2, body2) = format_notification_text(
+            "Pay rent",
+            0,
+            "2026-01-05",
+            None,
+            "",
+        );
+        assert_eq!(title2, "Pay rent");
+        assert_eq!(body2, "Due today · Jan 5");
     }
 }
